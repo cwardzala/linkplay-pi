@@ -271,3 +271,102 @@ class TestGetPlayerStatus:
         mock_resp.json.side_effect = ValueError("no json")
         monkeypatch.setattr("nowplaying.requests.get", lambda *a, **k: mock_resp)
         assert nowplaying.get_player_status() is None
+
+
+# ---------------------------------------------------------------------------
+# Home Assistant override (Music Assistant flow mode)
+# ---------------------------------------------------------------------------
+
+HA_MEDIA = {"title": "Snowflake", "artist": "Sia", "album": "Everyday Is Christmas",
+            "picture": "http://ma.local/imageproxy/abc"}
+
+
+def _speaker(mode):
+    return {"status": "play", "mode": mode, "vol": "51",
+            "Title": nowplaying.str_to_hex("Little Red Rooster"),
+            "Artist": nowplaying.str_to_hex("Tom Petty"), "Album": ""}
+
+
+def _ha_response(payload):
+    resp = MagicMock()
+    resp.json.return_value = payload
+    return resp
+
+
+@pytest.fixture
+def ha_env(monkeypatch):
+    monkeypatch.setattr(nowplaying, "HA_URL", "http://ha.local:8123")
+    monkeypatch.setattr(nowplaying, "HA_TOKEN", "t0ken")
+    monkeypatch.setattr(nowplaying, "HA_ENTITY", "media_player.living_room_2")
+
+
+class TestStrToHex:
+    def test_round_trip(self):
+        assert hex_to_str(nowplaying.str_to_hex("Björk")) == "Björk"
+
+    def test_empty(self):
+        assert nowplaying.str_to_hex("") == ""
+
+
+class TestApplyHaOverride:
+    def test_dlna_uses_ha_metadata(self):
+        out = nowplaying.apply_ha_override(_speaker("2"), HA_MEDIA)
+        assert hex_to_str(out["Title"]) == "Snowflake"
+        assert hex_to_str(out["Artist"]) == "Sia"
+        assert hex_to_str(out["Album"]) == "Everyday Is Christmas"
+        assert out["art_url"] == HA_MEDIA["picture"]
+        assert out["vol"] == "51"
+
+    @pytest.mark.parametrize("mode", ["40", "43", "47", "31", "41"])
+    def test_other_modes_untouched(self, mode):
+        status = _speaker(mode)
+        assert nowplaying.apply_ha_override(status, HA_MEDIA) is status
+
+    def test_no_media_keeps_speaker_data(self):
+        status = _speaker("2")
+        assert nowplaying.apply_ha_override(status, None) is status
+
+    def test_no_device(self):
+        assert nowplaying.apply_ha_override(None, HA_MEDIA) is None
+
+    def test_change_detected_between_tracks(self):
+        a = nowplaying.apply_ha_override(_speaker("2"), HA_MEDIA)
+        b = nowplaying.apply_ha_override(_speaker("2"), {**HA_MEDIA, "title": "Candy Cane Lane"})
+        assert needs_update(a, b)
+
+
+class TestGetHaMedia:
+    def test_playing(self, ha_env, monkeypatch):
+        get = MagicMock(return_value=_ha_response({"state": "playing", "attributes": {
+            "media_title": "Snowflake", "media_artist": "Sia",
+            "media_album_name": "Everyday Is Christmas",
+            "entity_picture": "/api/media_player_proxy/x?token=1"}}))
+        monkeypatch.setattr("nowplaying.requests.get", get)
+        media = nowplaying.get_ha_media()
+        assert media["title"] == "Snowflake"
+        assert media["picture"] == "http://ha.local:8123/api/media_player_proxy/x?token=1"
+        assert get.call_args.args[0] == "http://ha.local:8123/api/states/media_player.living_room_2"
+        assert get.call_args.kwargs["headers"] == {"Authorization": "Bearer t0ken"}
+
+    def test_idle_returns_none(self, ha_env, monkeypatch):
+        monkeypatch.setattr("nowplaying.requests.get",
+                            lambda *a, **k: _ha_response({"state": "idle", "attributes": {}}))
+        assert nowplaying.get_ha_media() is None
+
+    def test_no_title_returns_none(self, ha_env, monkeypatch):
+        monkeypatch.setattr("nowplaying.requests.get",
+                            lambda *a, **k: _ha_response({"state": "playing", "attributes": {}}))
+        assert nowplaying.get_ha_media() is None
+
+    def test_error_returns_unavailable(self, ha_env, monkeypatch):
+        import requests as req
+        monkeypatch.setattr("nowplaying.requests.get",
+                            MagicMock(side_effect=req.RequestException("down")))
+        assert nowplaying.get_ha_media() is nowplaying.HA_UNAVAILABLE
+
+    def test_configured(self, ha_env):
+        assert nowplaying.ha_configured()
+
+    def test_not_configured_by_default(self, monkeypatch):
+        monkeypatch.setattr(nowplaying, "HA_TOKEN", "")
+        assert not nowplaying.ha_configured()

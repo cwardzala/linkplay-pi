@@ -22,6 +22,15 @@ REQUEST_TIMEOUT = 5
 SHOW_ART        = bool(os.environ.get("LINKPLAY_ART"))
 ART_SIZE        = 130  # thumbnail side length in pixels
 
+# Optional Home Assistant override. Music Assistant streams its whole queue to
+# the speaker as one continuous DLNA track ("flow mode"), so the speaker keeps
+# reporting the first track's metadata. When these are set, track info for
+# DLNA playback is read from the Music Assistant media_player entity instead.
+HA_URL    = (os.environ.get("LINKPLAY_HA_URL") or "").rstrip("/")
+HA_TOKEN  = os.environ.get("LINKPLAY_HA_TOKEN") or ""
+HA_ENTITY = os.environ.get("LINKPLAY_HA_ENTITY") or ""
+HA_OVERRIDE_MODES = {"2"}  # DLNA
+
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _FONTS = os.path.join(_ROOT, "fonts")
 
@@ -70,6 +79,11 @@ def hex_to_str(hex_str):
         return bytes.fromhex(hex_str).decode("utf-8", errors="replace")
     except (ValueError, AttributeError):
         return str(hex_str)
+
+
+def str_to_hex(text):
+    """Inverse of hex_to_str: encode text the way the LinkPlay API does."""
+    return text.encode("utf-8").hex().upper() if text else ""
 
 
 def _truetype(path, size, weight=None):
@@ -177,6 +191,14 @@ def draw_vinyl(draw, cx, cy, radius):
 _art_cache: dict = {}
 
 
+def fetch_image(url, size, headers=None):
+    art = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT)
+    art.raise_for_status()
+    return Image.open(io.BytesIO(art.content)).convert("L").resize(
+        (size, size), Image.Resampling.LANCZOS
+    )
+
+
 def fetch_cover_art(artist, album, size):
     try:
         resp = requests.get(
@@ -192,11 +214,7 @@ def fetch_cover_art(artist, album, size):
         if not url:
             return None
         url = url.replace("100x100bb", "600x600bb")
-        art = requests.get(url, timeout=REQUEST_TIMEOUT)
-        art.raise_for_status()
-        return Image.open(io.BytesIO(art.content)).convert("L").resize(
-            (size, size), Image.Resampling.LANCZOS
-        )
+        return fetch_image(url, size)
     except Exception as exc:
         print(f"[warn] Cover art: {exc}", file=sys.stderr)
         return None
@@ -206,6 +224,18 @@ def get_cover_art(cache_key, artist, album, size):
     if cache_key not in _art_cache:
         _art_cache[cache_key] = fetch_cover_art(artist, album, size)
     return _art_cache[cache_key]
+
+
+def get_url_art(url, size):
+    """Cover art from a direct image URL (e.g. Music Assistant's image proxy)."""
+    if url not in _art_cache:
+        headers = _ha_headers() if HA_URL and url.startswith(HA_URL) else None
+        try:
+            _art_cache[url] = fetch_image(url, size, headers=headers)
+        except Exception as exc:
+            print(f"[warn] Cover art: {exc}", file=sys.stderr)
+            _art_cache[url] = None
+    return _art_cache[url]
 
 
 def draw_fallback_art(draw, x, y, size):
@@ -241,6 +271,62 @@ def get_player_status():
     except Exception as exc:
         print(f"[warn] API error: {exc}", file=sys.stderr)
         return None
+
+
+# Returned by get_ha_media() when Home Assistant could not be reached, so the
+# caller can keep the last good metadata instead of flashing stale speaker data.
+HA_UNAVAILABLE = object()
+
+
+def ha_configured():
+    return bool(HA_URL and HA_TOKEN and HA_ENTITY)
+
+
+def _ha_headers():
+    return {"Authorization": f"Bearer {HA_TOKEN}"}
+
+
+def get_ha_media():
+    """Current track from the Home Assistant entity, None if it isn't playing."""
+    try:
+        resp = requests.get(
+            f"{HA_URL}/api/states/{HA_ENTITY}",
+            headers=_ha_headers(),
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+    except Exception as exc:
+        print(f"[warn] Home Assistant error: {exc}", file=sys.stderr)
+        return HA_UNAVAILABLE
+
+    if data.get("state") not in ("playing", "paused"):
+        return None
+    attrs = data.get("attributes") or {}
+    title = attrs.get("media_title") or ""
+    if not title:
+        return None
+    picture = attrs.get("entity_picture") or ""
+    if picture.startswith("/"):
+        picture = HA_URL + picture
+    return {
+        "title":   title,
+        "artist":  attrs.get("media_artist") or "",
+        "album":   attrs.get("media_album_name") or "",
+        "picture": picture,
+    }
+
+
+def apply_ha_override(status, media):
+    """Return status with track fields replaced by Home Assistant metadata."""
+    if not status or not media or str(status.get("mode", "")) not in HA_OVERRIDE_MODES:
+        return status
+    merged = dict(status)
+    merged["Title"]   = str_to_hex(media["title"])
+    merged["Artist"]  = str_to_hex(media["artist"])
+    merged["Album"]   = str_to_hex(media["album"])
+    merged["art_url"] = media["picture"]
+    return merged
 
 
 def needs_update(prev, curr):
@@ -316,7 +402,9 @@ def render(inky, fonts, status):
     else:
         # Cover art — cache key is the raw Album hex (already unique per album name),
         # falling back to Title hex when no album is present.
-        if SHOW_ART:
+        if SHOW_ART and status.get("art_url"):
+            art_img = get_url_art(status["art_url"], ART_SIZE)
+        elif SHOW_ART:
             album_hex = (status.get("Album") or "").strip()
             title_hex = (status.get("Title") or "").strip()
             cache_key = album_hex if (album_hex and album_hex != "00") else title_hex
@@ -455,6 +543,9 @@ def main():
     fonts = load_fonts()
 
     print(f"Polling {DEVICE_URL} every {POLL_INTERVAL}s (settle delay: {SETTLE_SECS}s)")
+    if ha_configured():
+        print(f"DLNA track info from Home Assistant: {HA_ENTITY}")
+    ha_media    = None
     debouncer   = Debouncer(SETTLE_SECS)
     prev_status = None
     first_run   = True
@@ -462,6 +553,12 @@ def main():
     while True:
         now    = time.monotonic()
         status = get_player_status()
+
+        if ha_configured() and status and str(status.get("mode", "")) in HA_OVERRIDE_MODES:
+            media = get_ha_media()
+            if media is not HA_UNAVAILABLE:
+                ha_media = media
+            status = apply_ha_override(status, ha_media)
 
         compare = debouncer.latest if debouncer.pending else prev_status
         if first_run or needs_update(compare, status):
