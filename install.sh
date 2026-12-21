@@ -8,6 +8,8 @@ INSTALL_DIR="$HOME/linkplay-pi"
 SERVICE="nowplaying"
 VENV="$INSTALL_DIR/venv"
 PYTHON="$VENV/bin/python"
+ENV_FILE="/etc/linkplay-pi.env"
+DEFAULT_HOST="192.168.0.186"
 
 # ── Colour helpers ────────────────────────────────────────────────────────────
 if [ -t 1 ] && tput colors &>/dev/null 2>&1 && [ "$(tput colors)" -ge 8 ]; then
@@ -116,15 +118,32 @@ enable_hardware_interfaces() {
     fi
 }
 
+saved_host() {
+    # LINKPLAY_HOST from a previous install, if any.
+    sudo sed -n 's/^LINKPLAY_HOST=//p' "$ENV_FILE" 2>/dev/null | tail -n 1 || true
+}
+
+save_host() {
+    local ip="$1"
+    # Root-only: the same file holds the optional Home Assistant token.
+    [ -f "$ENV_FILE" ] || sudo install -m 600 /dev/null "$ENV_FILE"
+    if sudo grep -q '^LINKPLAY_HOST=' "$ENV_FILE"; then
+        sudo sed -i "s|^LINKPLAY_HOST=.*|LINKPLAY_HOST=${ip}|" "$ENV_FILE"
+    else
+        echo "LINKPLAY_HOST=${ip}" | sudo tee -a "$ENV_FILE" >/dev/null
+    fi
+    info "Saved LINKPLAY_HOST=${ip} to $ENV_FILE."
+}
+
 install_service() {
     local ip="$1"
     local user; user="$(whoami)"
     local target="/etc/systemd/system/${SERVICE}.service"
 
     step "systemd service"
+    save_host "$ip"
     sudo cp "$INSTALL_DIR/nowplaying.service" "$target"
     sudo sed -i \
-        -e "s|LINKPLAY_HOST=.*|LINKPLAY_HOST=${ip}|" \
         -e "s|^User=.*|User=${user}|" \
         -e "s|WorkingDirectory=.*|WorkingDirectory=${INSTALL_DIR}|" \
         -e "s|ExecStart=.*|ExecStart=${PYTHON} ${INSTALL_DIR}/src/nowplaying.py|" \
@@ -156,8 +175,9 @@ main() {
     require_cmd git
 
     echo
-    local ip
-    ip=$(ask "LinkPlay device IP" "192.168.0.186")
+    local ip saved
+    saved=$(saved_host)
+    ip=$(ask "LinkPlay device IP" "${saved:-$DEFAULT_HOST}")
 
     install_system_deps
     clone_or_update
