@@ -43,7 +43,9 @@ is_raspberry_pi() {
 # ── Prompt (works even when stdin is the curl pipe) ───────────────────────────
 ask() {
     local prompt="$1" default="$2" reply
-    printf "  %s [%s]: " "$prompt" "$default"
+    # Prompt goes to the TTY: callers capture stdout with $(ask ...), so
+    # printing it there would hide it and leak it into the returned value.
+    printf "  %s [%s]: " "$prompt" "$default" >/dev/tty
     read -r reply </dev/tty
     echo "${reply:-$default}"
 }
