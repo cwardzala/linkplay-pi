@@ -87,7 +87,7 @@ The device IP can be set three ways, in order of precedence:
 | Method | Example |
 |--------|---------|
 | `--host` CLI flag | `python3 src/nowplaying.py --host 192.168.1.50` |
-| `LINKPLAY_HOST` env var | `LINKPLAY_HOST=192.168.1.50 python3 src/nowplaying.py` |
+| `LINKPLAY_HOST` env var | `LINKPLAY_HOST=192.168.1.50 python3 src/nowplaying.py` | (the systemd service reads it from `/etc/linkplay-pi.env`) |
 | Default in source | Edit `DEVICE_URL` in `src/nowplaying.py` |
 
 ### Music Assistant (via Home Assistant)
@@ -108,10 +108,10 @@ Home Assistant. Every other source (Spotify, AirPlay, Bluetooth, Line-In,
 Optical, …) still reads the speaker directly, and the display falls back to
 the speaker's own data if Home Assistant isn't playing anything.
 
-For the systemd service, put them in a root-only env file:
+For the systemd service, add them to `/etc/linkplay-pi.env` (the installer
+creates it, root-only, with `LINKPLAY_HOST` already set):
 
 ```bash
-sudo install -m 600 /dev/null /etc/linkplay-pi.env
 sudo nano /etc/linkplay-pi.env   # LINKPLAY_HA_URL=..., LINKPLAY_HA_TOKEN=..., LINKPLAY_HA_ENTITY=...
 sudo systemctl restart nowplaying
 ```
@@ -124,11 +124,11 @@ sudo systemctl restart nowplaying
 scp -r . pi@raspberrypi.local:/home/pi/linkplay-pi
 ```
 
-**2. Edit the service file** to set your device IP:
+**2. Set your device IP** in a root-only env file the service reads:
 
 ```bash
-nano nowplaying.service
-# Update: Environment=LINKPLAY_HOST=192.168.x.x
+sudo install -m 600 /dev/null /etc/linkplay-pi.env
+echo "LINKPLAY_HOST=192.168.x.x" | sudo tee /etc/linkplay-pi.env
 ```
 
 **3. Install and enable the service:**
