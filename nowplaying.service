@@ -8,6 +8,8 @@ Type=simple
 User=pi
 WorkingDirectory=/home/pi/linkplay-pi
 Environment=LINKPLAY_HOST=192.168.0.186
+# Optional: Home Assistant settings for Music Assistant (see README)
+EnvironmentFile=-/etc/linkplay-pi.env
 ExecStart=/usr/bin/python3 /home/pi/linkplay-pi/src/nowplaying.py
 Restart=on-failure
 RestartSec=10

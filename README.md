@@ -90,6 +90,32 @@ The device IP can be set three ways, in order of precedence:
 | `LINKPLAY_HOST` env var | `LINKPLAY_HOST=192.168.1.50 python3 src/nowplaying.py` |
 | Default in source | Edit `DEVICE_URL` in `src/nowplaying.py` |
 
+### Music Assistant (via Home Assistant)
+
+Music Assistant plays to LinkPlay speakers over DLNA in *flow mode*: the whole
+queue is sent as one continuous stream, so the speaker only ever reports the
+first track's title. To show the real track, point the display at the Music
+Assistant `media_player` entity in Home Assistant:
+
+| Env var | Example |
+|---------|---------|
+| `LINKPLAY_HA_URL` | `http://homeassistant.local:8123` |
+| `LINKPLAY_HA_TOKEN` | A long-lived access token (HA profile → Security) |
+| `LINKPLAY_HA_ENTITY` | `media_player.living_room_2` (the one with `app_id: music_assistant`) |
+
+When all three are set, track info and cover art for DLNA playback come from
+Home Assistant. Every other source (Spotify, AirPlay, Bluetooth, Line-In,
+Optical, …) still reads the speaker directly, and the display falls back to
+the speaker's own data if Home Assistant isn't playing anything.
+
+For the systemd service, put them in a root-only env file:
+
+```bash
+sudo install -m 600 /dev/null /etc/linkplay-pi.env
+sudo nano /etc/linkplay-pi.env   # LINKPLAY_HA_URL=..., LINKPLAY_HA_TOKEN=..., LINKPLAY_HA_ENTITY=...
+sudo systemctl restart nowplaying
+```
+
 ## Running on boot (systemd)
 
 **1. Copy the project to your Pi:**
